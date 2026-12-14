@@ -35,8 +35,8 @@ async def relay(interval: float = 0.5) -> None:
     while True:
         try:
             sent = await _publish_batch()
-        except Exception:
-            log.exception("outbox relay failed")
+        except Exception as exc:
+            log.warning("outbox relay paused: %s", type(exc).__name__)
             sent = 0
             await asyncio.sleep(2)  # пауза при недоступності брокера чи БД
         if not sent:
@@ -52,6 +52,8 @@ async def _publish_batch(limit: int = 100) -> int:
                 "WHERE published_at IS NULL ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED", limit)
             for row in rows:
                 # At-least-once: можливий повтор, консьюмери відкидають дублікати за message_id
-                await broker.publish(str(row["message_id"]), row["type"], row["payload"], row["created_at"])
+                await asyncio.wait_for(  # таймаут публікації
+                    broker.publish(str(row["message_id"]), row["type"], row["payload"], row["created_at"]),
+                    timeout=5)
                 await conn.execute("UPDATE outbox SET published_at = now() WHERE id = $1", row["id"])
     return len(rows)
