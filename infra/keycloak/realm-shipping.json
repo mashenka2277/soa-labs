@@ -2,7 +2,7 @@
   "realm": "shipping",
   "displayName": "Shipping Tracker",
   "enabled": true,
-  "sslRequired": "external",
+  "sslRequired": "none",
   "registrationAllowed": false,
   "loginWithEmailAllowed": true,
   "accessTokenLifespan": 1800,

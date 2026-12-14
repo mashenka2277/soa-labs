@@ -27,6 +27,9 @@ KC=/opt/keycloak/bin/kcadm.sh
 $KC config credentials --server http://localhost:8080 --realm master \
   --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" >/dev/null
 
+# Локальне середовище без TLS: адмінка (realm master) по HTTP
+$KC update realms/master -s sslRequired=NONE
+
 # Параметри провайдера
 ARGS=(-s enabled=true -s displayName=GitHub -s trustEmail=true
       -s "firstBrokerLoginFlowAlias=first broker login"
