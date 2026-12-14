@@ -1,4 +1,6 @@
-"""Спільний каркас мікросервісу: підключення до БД і брокера, /health, заголовок X-Instance."""
+"""Спільний каркас мікросервісу: підключення до БД і брокера, outbox relay, /health, заголовок X-Instance."""
+import asyncio
+import contextlib
 import logging
 from contextlib import asynccontextmanager
 from typing import Awaitable, Callable
@@ -6,7 +8,7 @@ from typing import Awaitable, Callable
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from . import config, db
+from . import config, db, messaging, outbox
 from .messaging import broker
 
 
@@ -20,11 +22,15 @@ def create_app(title: str, schema_sql: str,
     # Життєвий цикл: підключення на старті, закриття при зупинці
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        await db.connect(schema_sql)
+        await db.connect(schema_sql + outbox.SCHEMA + messaging.SCHEMA)  # схема сервісу + спільні таблиці
         await broker.connect()
         if on_startup:
             await on_startup()  # підписки сервісу на події
+        relay_task = asyncio.create_task(outbox.relay())
         yield
+        relay_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await relay_task
         await broker.connection.close()
         await db.pool.close()
 

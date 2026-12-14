@@ -4,7 +4,7 @@ import random
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from common import config, db
+from common import config, db, outbox
 from common.app import create_app
 from common.http import get_json
 from common.messaging import broker
@@ -119,7 +119,7 @@ async def register(body: ShipmentIn):
     except Exception:
         price = None  # billing недоступний: вартість порахує billing-service за подією
 
-    # Відправлення і перший скан в одній транзакції
+    # Відправлення, перший скан і подія в outbox — одна транзакція
     async with db.pool.acquire() as conn:
         async with conn.transaction():
             await conn.execute(
@@ -129,12 +129,11 @@ async def register(body: ShipmentIn):
                 body.from_branch, body.to_branch, route, price)
             await conn.execute("INSERT INTO scans (ttn, point, status) VALUES ($1, $2, 'REGISTERED')",
                                ttn, body.from_branch)
-
-    # Асинхронна подія для billing-service і notification-service (після коміту)
-    await broker.publish("shipment.registered", {
-        "ttn": ttn, "phone": body.phone, "weight_kg": body.weight_kg,
-        "from_city": city(body.from_branch), "to_city": city(body.to_branch), "price": price,
-    })
+            # Асинхронна подія для billing-service і notification-service
+            await outbox.add(conn, "shipment.registered", {
+                "ttn": ttn, "phone": body.phone, "weight_kg": body.weight_kg,
+                "from_city": city(body.from_branch), "to_city": city(body.to_branch), "price": price,
+            })
     return {"ttn": ttn, "route": route, "price": price, "status": "REGISTERED"}
 
 
@@ -159,9 +158,8 @@ async def scan(ttn: str, body: ScanIn):
             status = "ARRIVED" if body.point == shipment["to_branch"] else "IN_TRANSIT"
             await conn.execute("INSERT INTO scans (ttn, point, status) VALUES ($1, $2, $3)", ttn, body.point, status)
             await conn.execute("UPDATE shipments SET status = $2 WHERE ttn = $1", ttn, status)
-
-    event_type = "shipment.arrived" if status == "ARRIVED" else "shipment.scanned"
-    await broker.publish(event_type, {"ttn": ttn, "point": body.point, "status": status})
+            event_type = "shipment.arrived" if status == "ARRIVED" else "shipment.scanned"
+            await outbox.add(conn, event_type, {"ttn": ttn, "point": body.point, "status": status})
     return {"ttn": ttn, "point": body.point, "status": status}
 
 
@@ -176,8 +174,7 @@ async def deliver(ttn: str):
             await conn.execute("INSERT INTO scans (ttn, point, status) VALUES ($1, $2, 'DELIVERED')",
                                ttn, shipment["to_branch"])
             await conn.execute("UPDATE shipments SET status = 'DELIVERED' WHERE ttn = $1", ttn)
-
-    await broker.publish("shipment.delivered", {"ttn": ttn, "point": shipment["to_branch"]})
+            await outbox.add(conn, "shipment.delivered", {"ttn": ttn, "point": shipment["to_branch"]})
     return {"ttn": ttn, "status": "DELIVERED"}
 
 
@@ -192,8 +189,7 @@ async def redirect(ttn: str, body: RedirectIn):
             route = build_route(shipment["from_branch"], body.to_branch)
             await conn.execute("UPDATE shipments SET to_branch = $2, route = $3 WHERE ttn = $1",
                                ttn, body.to_branch, route)
-
-    await broker.publish("shipment.redirected", {"ttn": ttn, "to_branch": body.to_branch, "route": route})
+            await outbox.add(conn, "shipment.redirected", {"ttn": ttn, "to_branch": body.to_branch, "route": route})
     return {"ttn": ttn, "to_branch": body.to_branch, "route": route}
 
 
