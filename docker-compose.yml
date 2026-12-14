@@ -61,6 +61,8 @@ services:
       <<: *env
       SERVICE: shipment
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/shipment_db
+      LOST_AFTER_SECONDS: 60                      # поріг загублення (демо замість 72 год)
+      SAGA_TIMEOUT_SECONDS: 30                    # таймаут SAGA
     labels:
       - traefik.enable=true
       - traefik.http.routers.shipment.rule=PathPrefix(`/api/shipments`)
