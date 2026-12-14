@@ -16,6 +16,11 @@ x-service: &service
 x-env: &env
   RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
   GATEWAY_URL: http://gateway
+  # Перевірка JWT: issuer для браузера, ключі JWKS з мережі Docker
+  AUTH_ENABLED: ${AUTH_ENABLED:-true}
+  OIDC_ISSUER: http://localhost:8080/realms/shipping
+  OIDC_JWKS_URL: http://keycloak:8080/realms/shipping/protocol/openid-connect/certs
+  OIDC_AUDIENCE: shipping-api
 
 services:
   # API gateway, service discovery і балансувальник
@@ -51,6 +56,29 @@ services:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
       retries: 20
+    networks: [backend]
+
+  # Сервер авторизації: OAuth 2.0 / OpenID Connect, realm shipping з імпорту
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_ADMIN_USER:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD:?set KC_ADMIN_PASSWORD in .env}
+      KC_HOSTNAME: http://localhost:8080          # issuer токенів = адреса для браузера
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"     # внутрішня адреса keycloak:8080 для сервісів
+      KC_HEALTH_ENABLED: "true"
+      # Паролі тестових користувачів для realm-shipping.json
+      CLIENT1_PASSWORD: ${CLIENT1_PASSWORD:?set CLIENT1_PASSWORD in .env}
+      OPERATOR1_PASSWORD: ${OPERATOR1_PASSWORD:?set OPERATOR1_PASSWORD in .env}
+    ports: ["8080:8080"]
+    volumes:
+      - ./infra/keycloak/realm-shipping.json:/opt/keycloak/data/import/realm-shipping.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      interval: 10s
+      retries: 30
+      start_period: 20s
     networks: [backend]
 
   # Мікросервіси: маршрут у gateway і health check через мітки Traefik
