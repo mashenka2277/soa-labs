@@ -1,9 +1,9 @@
-"""Спільний каркас мікросервісу: підключення до БД і брокера, outbox relay, /health, заголовок X-Instance."""
+"""Спільний каркас мікросервісу: БД, брокер, outbox relay, фонові задачі, /health, X-Instance."""
 import asyncio
 import contextlib
 import logging
 from contextlib import asynccontextmanager
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, Sequence
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -11,26 +11,46 @@ from fastapi.responses import JSONResponse
 from . import config, db, messaging, outbox
 from .messaging import broker
 
+Job = Callable[[], Awaitable[None]]
+
+
+def periodic(job: Job, interval: float) -> Job:
+    """Періодична фонова задача."""
+    log = logging.getLogger("tasks")
+
+    async def loop() -> None:
+        while True:
+            try:
+                await job()
+            except Exception:
+                log.exception("%s failed", job.__name__)
+            await asyncio.sleep(interval)
+
+    loop.__name__ = job.__name__
+    return loop
+
 
 def create_app(title: str, schema_sql: str,
-               on_startup: Callable[[], Awaitable[None]] | None = None) -> FastAPI:
-    """FastAPI-застосунок зі спільним життєвим циклом, middleware і health check."""
+               on_startup: Job | None = None,
+               background: Sequence[Job] = ()) -> FastAPI:
+    """FastAPI-застосунок зі спільним життєвим циклом."""
     # Формат логів з ім'ям сервісу та репліки
     logging.basicConfig(level=logging.INFO,
                         format=f"%(asctime)s {config.SERVICE_NAME}@{config.INSTANCE_ID} %(name)s: %(message)s")
 
-    # Життєвий цикл: підключення на старті, закриття при зупинці
+    # Життєвий цикл
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await db.connect(schema_sql + outbox.SCHEMA + messaging.SCHEMA)  # схема сервісу + спільні таблиці
         await broker.connect()
         if on_startup:
             await on_startup()  # підписки сервісу на події
-        relay_task = asyncio.create_task(outbox.relay())
+        tasks = [asyncio.create_task(outbox.relay())] + [asyncio.create_task(job()) for job in background]
         yield
-        relay_task.cancel()
+        for task in tasks:
+            task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
-            await relay_task
+            await asyncio.gather(*tasks)
         await broker.connection.close()
         await db.pool.close()
 
@@ -43,11 +63,13 @@ def create_app(title: str, schema_sql: str,
         response.headers["X-Instance"] = f"{config.SERVICE_NAME}@{config.INSTANCE_ID}"
         return response
 
-    # Health check для Docker і Traefik: несправна репліка поза балансуванням
+    # Health check: лише БД (без брокера події чекають в outbox)
     @app.get("/health", include_in_schema=False)
     async def health():
-        ok = db.pool is not None and broker.is_connected
-        return JSONResponse({"status": "UP" if ok else "DOWN", "instance": config.INSTANCE_ID},
+        ok = db.pool is not None
+        return JSONResponse({"status": "UP" if ok else "DOWN",
+                             "broker": "connected" if broker.is_connected else "disconnected",
+                             "instance": config.INSTANCE_ID},
                             status_code=200 if ok else 503)
 
     return app

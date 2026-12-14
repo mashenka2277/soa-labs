@@ -81,22 +81,35 @@ class Broker:
         log.info("published %s %s", event_type, data)
 
     async def subscribe(self, queue_name: str, routing_keys: list[str], handler: Handler) -> None:
-        """Власна черга сервісу, прив'язана до потрібних типів подій, і своя DLQ."""
+        """Власна черга сервісу, прив'язана до потрібних типів подій."""
+        queue = await self._declare(queue_name)
+        for key in routing_keys:
+            await queue.bind(self.exchange, routing_key=key)
+        await self._consume(queue, queue_name, handler)
+
+    async def watch_dead_letters(self, queue_name: str, source_queue: str, handler: Handler) -> None:
+        """Черга-спостерігач за DLQ іншого сервісу (копія повідомлень, DLQ не спорожнюється)."""
+        queue = await self._declare(queue_name)
+        await queue.bind(self.dlx, routing_key=source_queue)
+        await self._consume(queue, queue_name, handler)
+
+    async def _declare(self, queue_name: str) -> aio_pika.abc.AbstractQueue:
+        """Durable-черга з власною DLQ."""
         # DLQ: повідомлення після вичерпання спроб
         dlq = await self.channel.declare_queue(f"{queue_name}.dlq", durable=True)
         await dlq.bind(self.dlx, routing_key=queue_name)
 
         # Durable-черга: події чекають, поки сервіс недоступний
-        queue = await self.channel.declare_queue(queue_name, durable=True, arguments={
+        return await self.channel.declare_queue(queue_name, durable=True, arguments={
             "x-dead-letter-exchange": DLX,
             "x-dead-letter-routing-key": queue_name,
         })
-        for key in routing_keys:
-            await queue.bind(self.exchange, routing_key=key)
 
+    async def _consume(self, queue: aio_pika.abc.AbstractQueue, queue_name: str, handler: Handler) -> None:
+        """Запуск консьюмера черги."""
         # Обробник повідомлень: ідемпотентна обробка, повтори, DLQ
         async def on_message(message: aio_pika.abc.AbstractIncomingMessage) -> None:
-            attempt = int((message.headers or {}).get("x-attempt", 1))
+            attempt = self._attempt(message, queue_name)
             try:
                 event = json.loads(message.body)
                 log.info("received %s %s (attempt %d)", event["type"], event["data"], attempt)
@@ -114,6 +127,15 @@ class Broker:
                     await message.reject(requeue=False)  # dead-lettering у DLQ
 
         await queue.consume(on_message)
+
+    @staticmethod
+    def _attempt(message: aio_pika.abc.AbstractIncomingMessage, queue_name: str) -> int:
+        """Номер спроби в межах цієї черги."""
+        headers = message.headers or {}
+        source = headers.get("x-queue")
+        if isinstance(source, bytes):
+            source = source.decode()
+        return int(headers.get("x-attempt", 1)) if source == queue_name else 1
 
     @staticmethod
     async def _handle_once(event: dict, handler: Handler) -> None:
@@ -135,7 +157,7 @@ class Broker:
             content_type=message.content_type,
             message_id=message.message_id,
             type=message.type,
-            headers={"x-attempt": attempt},
+            headers={"x-attempt": attempt, "x-queue": queue_name},
             delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
         )
         await self.channel.default_exchange.publish(retry, routing_key=queue_name)
