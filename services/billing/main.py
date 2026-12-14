@@ -1,7 +1,7 @@
 """billing-service — контекст «Оплата» (supporting)."""
 from fastapi import HTTPException
 
-from common import config, db
+from common import config, db, outbox
 from common.app import create_app
 from common.http import get_json
 from common.messaging import broker
@@ -67,8 +67,7 @@ async def pay(ttn: str):
             if payment["status"] == "PAID":
                 raise HTTPException(409, "Shipment is already paid")
             await conn.execute("UPDATE payments SET status = 'PAID', paid_at = now() WHERE ttn = $1", ttn)
-
-    await broker.publish("payment.received", {"ttn": ttn, "amount": float(payment["amount"])})
+            await outbox.add(conn, "payment.received", {"ttn": ttn, "amount": float(payment["amount"])})
     return {"ttn": ttn, "amount": float(payment["amount"]), "status": "PAID"}
 
 
