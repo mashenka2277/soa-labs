@@ -10,3 +10,6 @@ INSTANCE_ID = socket.gethostname()  # ім'я контейнера: реплік
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/postgres")
 RABBITMQ_URL = os.getenv("RABBITMQ_URL", "amqp://guest:guest@localhost:5672/")
 GATEWAY_URL = os.getenv("GATEWAY_URL", "http://gateway")  # єдина точка входу для синхронних викликів
+
+# CORS: дозволені origin через кому
+CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "https://cad.kpi.ua").split(",") if o.strip()]

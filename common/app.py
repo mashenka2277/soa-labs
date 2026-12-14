@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from typing import Awaitable, Callable, Sequence
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from . import config, db, messaging, outbox
@@ -62,6 +63,18 @@ def create_app(title: str, schema_sql: str,
         response = await call_next(request)
         response.headers["X-Instance"] = f"{config.SERVICE_NAME}@{config.INSTANCE_ID}"
         return response
+
+    # CORS для дозволених сайтів (cad.kpi.ua)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=config.CORS_ORIGINS,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
+        expose_headers=["X-Instance"],
+        allow_credentials=False,  # токен у заголовку, не в cookie
+        allow_private_network=True,  # Chrome: публічний сайт → localhost
+        max_age=600,
+    )
 
     # Health check: лише БД (без брокера події чекають в outbox)
     @app.get("/health", include_in_schema=False)
