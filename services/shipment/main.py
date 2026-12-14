@@ -5,9 +5,11 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 from common import config, db, outbox
-from common.app import create_app
+from common.app import create_app, periodic
 from common.http import get_json
 from common.messaging import broker
+
+from . import saga
 
 # Схема бази: відправлення та їхні скани
 SCHEMA = """--sql
@@ -82,22 +84,36 @@ async def get_shipment(conn, ttn: str, for_update: bool = False):
     return shipment
 
 
+def ensure_not_lost(shipment) -> None:
+    """Заборона змін під час SAGA загублення."""
+    if shipment["status"] == "LOSS_PENDING":
+        raise HTTPException(409, "Shipment is under loss investigation")
+    if shipment["status"] == "LOST":
+        raise HTTPException(409, "Shipment is marked as lost")
+
+
 # Обробка подій (хореографія)
 
 async def on_event(conn, event: dict) -> None:
-    """Підтвердження оплати з контексту «Оплата»."""
+    """Оплата відправлення, виплата компенсації."""
+    data = event["data"]
     if event["type"] == "payment.received":
-        data = event["data"]
         await conn.execute("UPDATE shipments SET paid = true, price = $2 WHERE ttn = $1",
                            data["ttn"], data["amount"])
+    elif event["type"] == "compensation.paid":
+        await saga.complete(conn, data["saga_id"], data["ttn"])
 
 
 async def startup() -> None:
-    """Підписка на події billing-service."""
-    await broker.subscribe("shipment.q", ["payment.received"], on_event)
+    """Підписка на події billing-service і його DLQ."""
+    await broker.subscribe("shipment.q", ["payment.received", "compensation.paid"], on_event)
+    await broker.watch_dead_letters("shipment.billing-dlq.q", "billing.q", saga.on_billing_dead_letter)
 
 
-app = create_app("shipment-service", SCHEMA, startup)
+app = create_app("shipment-service", SCHEMA + saga.SCHEMA, startup, background=[
+    periodic(saga.detect_lost, 10),  # крок 1 SAGA
+    periodic(saga.expire, 5),        # відкат по таймауту
+])
 
 
 # REST API
@@ -143,6 +159,7 @@ async def scan(ttn: str, body: ScanIn):
     async with db.pool.acquire() as conn:
         async with conn.transaction():
             shipment = await get_shipment(conn, ttn, for_update=True)
+            ensure_not_lost(shipment)
             if shipment["status"] in ("ARRIVED", "DELIVERED"):
                 raise HTTPException(409, "Shipment has already arrived at the destination branch")
             if body.point not in shipment["route"]:
@@ -184,6 +201,7 @@ async def redirect(ttn: str, body: RedirectIn):
     async with db.pool.acquire() as conn:
         async with conn.transaction():
             shipment = await get_shipment(conn, ttn, for_update=True)
+            ensure_not_lost(shipment)
             if shipment["status"] in ("ARRIVED", "DELIVERED"):
                 raise HTTPException(409, "Redirection is only possible before arrival")
             route = build_route(shipment["from_branch"], body.to_branch)
@@ -213,6 +231,12 @@ async def list_shipments():
         rows = await conn.fetch("SELECT ttn, from_branch, to_branch, status, price, paid FROM shipments "
                                 "ORDER BY created_at DESC LIMIT 50")
     return [dict(r) for r in rows]
+
+
+@app.get("/api/shipments/sagas")
+async def list_sagas():
+    """Журнал SAGA."""
+    return await saga.recent()
 
 
 @app.get("/api/shipments/chain")
