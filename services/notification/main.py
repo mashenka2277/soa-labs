@@ -1,8 +1,11 @@
 """notification-service — контекст «Сповіщення» (generic)."""
 import logging
 
+from fastapi import Depends
+
 from common import config, db
 from common.app import create_app
+from common.auth import require_scopes
 from common.messaging import broker
 
 # Схема бази: контакти клієнтів і журнал сповіщень
@@ -61,7 +64,7 @@ app = create_app("notification-service", SCHEMA, startup)
 
 # REST API
 
-@app.get("/api/notifications")
+@app.get("/api/notifications", dependencies=[Depends(require_scopes("ops.admin"))])
 async def list_notifications():
     """Останні надіслані сповіщення."""
     async with db.pool.acquire() as conn:

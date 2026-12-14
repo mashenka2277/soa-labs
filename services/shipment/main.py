@@ -1,11 +1,12 @@
 """shipment-service — контекст «Відправлення і відстеження» (core)."""
 import random
 
-from fastapi import HTTPException
+from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from common import config, db, outbox
 from common.app import create_app, periodic
+from common.auth import require_scopes
 from common.http import get_json
 from common.messaging import broker
 
@@ -118,7 +119,7 @@ app = create_app("shipment-service", SCHEMA + saga.SCHEMA, startup, background=[
 
 # REST API
 
-@app.post("/api/shipments", status_code=201)
+@app.post("/api/shipments", status_code=201, dependencies=[Depends(require_scopes("shipments.write"))])
 async def register(body: ShipmentIn):
     """Реєстрація посилки працівником відділення: ТТН, маршрут, вартість."""
     ttn = "59" + "".join(random.choices("0123456789", k=12))  # 14-значний номер ТТН
@@ -153,7 +154,7 @@ async def register(body: ShipmentIn):
     return {"ttn": ttn, "route": route, "price": price, "status": "REGISTERED"}
 
 
-@app.post("/api/shipments/{ttn}/scans", status_code=201)
+@app.post("/api/shipments/{ttn}/scans", status_code=201, dependencies=[Depends(require_scopes("tracking.write"))])
 async def scan(ttn: str, body: ScanIn):
     """Скан посилки в точці маршруту."""
     async with db.pool.acquire() as conn:
@@ -180,7 +181,7 @@ async def scan(ttn: str, body: ScanIn):
     return {"ttn": ttn, "point": body.point, "status": status}
 
 
-@app.post("/api/shipments/{ttn}/deliver")
+@app.post("/api/shipments/{ttn}/deliver", dependencies=[Depends(require_scopes("tracking.write"))])
 async def deliver(ttn: str):
     """Видача посилки отримувачу у відділенні призначення."""
     async with db.pool.acquire() as conn:
@@ -195,7 +196,7 @@ async def deliver(ttn: str):
     return {"ttn": ttn, "status": "DELIVERED"}
 
 
-@app.post("/api/shipments/{ttn}/redirect")
+@app.post("/api/shipments/{ttn}/redirect", dependencies=[Depends(require_scopes("shipments.write"))])
 async def redirect(ttn: str, body: RedirectIn):
     """Переадресація: нове відділення призначення і перебудований маршрут."""
     async with db.pool.acquire() as conn:
@@ -224,7 +225,7 @@ async def track(ttn: str):
     }
 
 
-@app.get("/api/shipments")
+@app.get("/api/shipments", dependencies=[Depends(require_scopes("shipments.read"))])
 async def list_shipments():
     """Останні відправлення (адміністративна частина)."""
     async with db.pool.acquire() as conn:
@@ -233,7 +234,7 @@ async def list_shipments():
     return [dict(r) for r in rows]
 
 
-@app.get("/api/shipments/sagas")
+@app.get("/api/shipments/sagas", dependencies=[Depends(require_scopes("ops.admin"))])
 async def list_sagas():
     """Журнал SAGA."""
     return await saga.recent()

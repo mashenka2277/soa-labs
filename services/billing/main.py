@@ -2,10 +2,11 @@
 import logging
 from datetime import datetime, timezone
 
-from fastapi import HTTPException
+from fastapi import Depends, HTTPException
 
 from common import config, db, outbox
 from common.app import create_app
+from common.auth import require_scopes
 from common.http import get_json
 from common.messaging import broker
 
@@ -90,7 +91,7 @@ async def quote(weight_kg: float, from_city: str, to_city: str):
     return {"price": calc_price(weight_kg, from_city, to_city), "instance": config.INSTANCE_ID}
 
 
-@app.post("/api/billing/payments/{ttn}/pay")
+@app.post("/api/billing/payments/{ttn}/pay", dependencies=[Depends(require_scopes("billing.write"))])
 async def pay(ttn: str):
     """Оплата відправлення клієнтом (імітація платіжного провайдера)."""
     async with db.pool.acquire() as conn:
@@ -105,7 +106,7 @@ async def pay(ttn: str):
     return {"ttn": ttn, "amount": float(payment["amount"]), "status": "PAID"}
 
 
-@app.get("/api/billing/payments")
+@app.get("/api/billing/payments", dependencies=[Depends(require_scopes("billing.read"))])
 async def list_payments():
     """Останні платежі."""
     async with db.pool.acquire() as conn:
@@ -113,7 +114,7 @@ async def list_payments():
     return [dict(r) for r in rows]
 
 
-@app.get("/api/billing/compensations")
+@app.get("/api/billing/compensations", dependencies=[Depends(require_scopes("billing.read"))])
 async def list_compensations():
     """Виплачені компенсації."""
     async with db.pool.acquire() as conn:
@@ -122,7 +123,7 @@ async def list_compensations():
     return [dict(r) for r in rows]
 
 
-@app.post("/api/billing/admin/fail-compensation")
+@app.post("/api/billing/admin/fail-compensation", dependencies=[Depends(require_scopes("ops.admin"))])
 async def set_compensation_failure(enabled: bool):
     """Перемикач імітації збою."""
     global fail_compensation

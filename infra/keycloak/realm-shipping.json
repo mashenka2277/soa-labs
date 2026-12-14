@@ -1,0 +1,211 @@
+{
+  "realm": "shipping",
+  "displayName": "Shipping Tracker",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "accessTokenLifespan": 1800,
+  "roles": {
+    "realm": [
+      { "name": "offline_access", "description": "Offline access" },
+      { "name": "uma_authorization", "description": "User-managed access" },
+      { "name": "sender", "description": "Client who sends parcels (web part)" },
+      { "name": "operator", "description": "Branch employee or sorter (admin part)" },
+      {
+        "name": "default-roles-shipping",
+        "description": "Default roles of new users, including users from GitHub",
+        "composite": true,
+        "composites": { "realm": ["offline_access", "uma_authorization", "sender"] }
+      }
+    ]
+  },
+  "defaultRole": { "name": "default-roles-shipping" },
+  "clientScopes": [
+    {
+      "name": "basic",
+      "description": "OpenID Connect scope for the subject of the token",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "false", "display.on.consent.screen": "false" },
+      "protocolMappers": [
+        {
+          "name": "sub",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "config": { "access.token.claim": "true", "introspection.token.claim": "true" }
+        }
+      ]
+    },
+    {
+      "name": "profile",
+      "description": "OpenID Connect built-in scope: profile",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "true", "display.on.consent.screen": "true" },
+      "protocolMappers": [
+        {
+          "name": "username",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "username", "claim.name": "preferred_username", "jsonType.label": "String",
+            "id.token.claim": "true", "access.token.claim": "true", "userinfo.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "full name",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-full-name-mapper",
+          "config": {
+            "id.token.claim": "true", "access.token.claim": "true", "userinfo.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "email",
+      "description": "OpenID Connect built-in scope: email",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "true", "display.on.consent.screen": "true" },
+      "protocolMappers": [
+        {
+          "name": "email",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "email", "claim.name": "email", "jsonType.label": "String",
+            "id.token.claim": "true", "access.token.claim": "true", "userinfo.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "shipments.read",
+      "description": "Read the list of shipments",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "true", "display.on.consent.screen": "false" }
+    },
+    {
+      "name": "shipments.write",
+      "description": "Register and redirect shipments",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "true", "display.on.consent.screen": "false" }
+    },
+    {
+      "name": "tracking.write",
+      "description": "Scan and deliver shipments",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "true", "display.on.consent.screen": "false" }
+    },
+    {
+      "name": "billing.read",
+      "description": "Read payments and compensations",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "true", "display.on.consent.screen": "false" }
+    },
+    {
+      "name": "billing.write",
+      "description": "Pay for shipments",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "true", "display.on.consent.screen": "false" }
+    },
+    {
+      "name": "ops.admin",
+      "description": "Operations: sagas, notifications, failure switch",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "true", "display.on.consent.screen": "false" }
+    }
+  ],
+  "scopeMappings": [
+    { "clientScope": "shipments.write", "roles": ["sender"] },
+    { "clientScope": "billing.write", "roles": ["sender"] },
+    { "clientScope": "tracking.write", "roles": ["operator"] },
+    { "clientScope": "ops.admin", "roles": ["operator"] }
+  ],
+  "clients": [
+    {
+      "clientId": "shipping-web",
+      "name": "Shipping web (sender)",
+      "description": "Client part: register, pay and track parcels",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:8765/callback"],
+      "webOrigins": ["+"],
+      "attributes": { "pkce.code.challenge.method": "S256" },
+      "fullScopeAllowed": true,
+      "defaultClientScopes": ["basic", "profile", "email"],
+      "optionalClientScopes": ["shipments.read", "shipments.write", "billing.read", "billing.write"],
+      "protocolMappers": [
+        {
+          "name": "audience shipping-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "shipping-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "shipping-admin",
+      "name": "Shipping admin (branch employee, sorter)",
+      "description": "Admin part: scan and deliver parcels, operations",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:8765/callback"],
+      "webOrigins": ["+"],
+      "attributes": { "pkce.code.challenge.method": "S256" },
+      "fullScopeAllowed": true,
+      "defaultClientScopes": ["basic", "profile", "email"],
+      "optionalClientScopes": ["shipments.read", "tracking.write", "billing.read", "ops.admin"],
+      "protocolMappers": [
+        {
+          "name": "audience shipping-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "shipping-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "client1",
+      "enabled": true,
+      "email": "client1@shipping.local",
+      "emailVerified": true,
+      "firstName": "Olena",
+      "lastName": "Koval",
+      "realmRoles": ["default-roles-shipping"],
+      "credentials": [{ "type": "password", "value": "${CLIENT1_PASSWORD}", "temporary": false }]
+    },
+    {
+      "username": "operator1",
+      "enabled": true,
+      "email": "operator1@shipping.local",
+      "emailVerified": true,
+      "firstName": "Petro",
+      "lastName": "Shevchenko",
+      "realmRoles": ["operator"],
+      "credentials": [{ "type": "password", "value": "${OPERATOR1_PASSWORD}", "temporary": false }]
+    }
+  ]
+}
