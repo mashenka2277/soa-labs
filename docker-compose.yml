@@ -46,7 +46,7 @@ services:
 
   rabbitmq:
     image: rabbitmq:3.13-management
-    ports: ["15672:15672"]                        # веб-інтерфейс RabbitMQ (guest / guest)
+    ports: ["15672:15672", "5672:5672"]           # веб-інтерфейс (guest / guest), AMQP для consumer-агента
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
