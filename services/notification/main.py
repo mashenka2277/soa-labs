@@ -29,6 +29,9 @@ TEXTS = {
     "shipment.delivered": "Shipment {ttn} has been delivered",
     "shipment.redirected": "Shipment {ttn} has been redirected to branch {to_branch}",
     "payment.received": "Payment of {amount:.2f} UAH for shipment {ttn} has been received",
+    "shipment.lost": "Shipment {ttn} is considered lost, compensation is being processed",
+    "compensation.paid": "Compensation of {amount:.2f} UAH for shipment {ttn} has been paid",
+    "shipment.loss_cancelled": "Search for shipment {ttn} continues",
 }
 
 
