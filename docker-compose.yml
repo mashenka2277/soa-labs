@@ -1,0 +1,102 @@
+# Спільні налаштування мікросервісів
+x-service: &service
+  build: .
+  restart: unless-stopped
+  depends_on:
+    postgres: { condition: service_healthy }
+    rabbitmq: { condition: service_healthy }
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+    interval: 10s
+    timeout: 3s
+    retries: 5
+  networks: [backend]
+
+# Спільні змінні оточення
+x-env: &env
+  RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+  GATEWAY_URL: http://gateway
+
+services:
+  # API gateway, service discovery і балансувальник
+  gateway:
+    image: traefik:v3.6
+    command:
+      - --api.insecure=true                       # dashboard на :8081
+      - --providers.docker=true                   # discovery: контейнери з Docker API
+      - --providers.docker.exposedbydefault=false # лише сервіси з traefik.enable=true
+      - --providers.docker.network=soa-backend
+      - --entrypoints.web.address=:80
+    ports: ["80:80", "8081:8080"]
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
+    networks: [backend]
+
+  # Інфраструктура: база даних і брокер повідомлень
+  postgres:
+    image: postgres:16-alpine
+    environment: { POSTGRES_PASSWORD: postgres }
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 20
+    networks: [backend]
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    ports: ["15672:15672"]                        # веб-інтерфейс RabbitMQ (guest / guest)
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      retries: 20
+    networks: [backend]
+
+  # Мікросервіси: маршрут у gateway і health check через мітки Traefik
+  shipment:
+    <<: *service
+    deploy: { replicas: 2 }                       # дві репліки для балансування
+    environment:
+      <<: *env
+      SERVICE: shipment
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/shipment_db
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.shipment.rule=PathPrefix(`/api/shipments`)
+      - traefik.http.services.shipment.loadbalancer.server.port=8000
+      - traefik.http.services.shipment.loadbalancer.healthcheck.path=/health
+      - traefik.http.services.shipment.loadbalancer.healthcheck.interval=5s
+
+  billing:
+    <<: *service
+    environment:
+      <<: *env
+      SERVICE: billing
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/billing_db
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.billing.rule=PathPrefix(`/api/billing`)
+      - traefik.http.services.billing.loadbalancer.server.port=8000
+      - traefik.http.services.billing.loadbalancer.healthcheck.path=/health
+      - traefik.http.services.billing.loadbalancer.healthcheck.interval=5s
+
+  notification:
+    <<: *service
+    environment:
+      <<: *env
+      SERVICE: notification
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/notification_db
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.notification.rule=PathPrefix(`/api/notifications`)
+      - traefik.http.services.notification.loadbalancer.server.port=8000
+      - traefik.http.services.notification.loadbalancer.healthcheck.path=/health
+      - traefik.http.services.notification.loadbalancer.healthcheck.interval=5s
+
+networks:
+  backend:
+    name: soa-backend
+
+volumes:
+  pgdata:
