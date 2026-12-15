@@ -21,6 +21,9 @@ x-env: &env
   OIDC_ISSUER: http://localhost:8080/realms/shipping
   OIDC_JWKS_URL: http://keycloak:8080/realms/shipping/protocol/openid-connect/certs
   OIDC_AUDIENCE: shipping-api
+  # Спостережуваність: траси в Jaeger, керована деградація для демо алертів
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+  CHAOS_DELAY_MS: ${CHAOS_DELAY_MS:-0}
 
 services:
   # API gateway, service discovery і балансувальник
@@ -124,9 +127,62 @@ services:
       - traefik.http.services.notification.loadbalancer.healthcheck.path=/health
       - traefik.http.services.notification.loadbalancer.healthcheck.interval=5s
 
+  # Спостережуваність: метрики, алерти, дашборди, траси
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    ports: ["9090:9090"]
+    volumes:
+      - ./infra/prometheus:/etc/prometheus:ro       # prometheus.yml і alerts.yml
+    networks: [backend]
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml"]
+    ports: ["9093:9093"]
+    volumes:
+      - ./infra/alertmanager:/etc/alertmanager:ro
+    networks: [backend]
+
+  grafana:
+    image: grafana/grafana:13.4.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/shipping-overview.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    ports: ["3000:3000"]
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro   # datasource і провайдер дашбордів
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on: [prometheus]
+    networks: [backend]
+
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0             # all-in-one: OTLP-приймач, сховище в пам'яті, UI
+    ports: ["16686:16686"]
+    networks: [backend]
+
+  # Автоматизація інцидентів: webhook Alertmanager → GitHub issues
+  n8n:
+    image: n8nio/n8n:3.6.3
+    environment:
+      GENERIC_TIMEZONE: Europe/Kyiv
+      N8N_SECURE_COOKIE: "false"                    # UI по http://localhost
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"         # $env у воркфлоу: репозиторій для тікетів
+      GITHUB_OWNER: ${GITHUB_OWNER:-mashenka2277}
+      GITHUB_REPO: ${GITHUB_REPO:-soa-labs}
+      GITHUB_API_URL: ${GITHUB_API_URL:-https://api.github.com}
+    ports: ["5678:5678"]
+    volumes:
+      - n8n_data:/home/node/.n8n                    # воркфлоу, credentials, історія виконань
+      - ./infra/n8n:/workflows:ro                   # експорт воркфлоу для імпорту
+    networks: [backend]
+
 networks:
   backend:
     name: soa-backend
 
 volumes:
   pgdata:
+  n8n_data:

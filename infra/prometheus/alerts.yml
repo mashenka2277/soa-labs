@@ -1,0 +1,41 @@
+# Алерти на критичні події
+groups:
+  - name: shipping
+    rules:
+      # Вузол недоступний: жодної живої репліки або зникнення з DNS
+      - alert: ServiceDown
+        expr: |
+          sum by (service) (up{job=~"services|rabbitmq"}) == 0
+          or sum by (service) (absent(up{job="services", service="shipment"}))
+          or sum by (service) (absent(up{job="services", service="billing"}))
+          or sum by (service) (absent(up{job="services", service="notification"}))
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.service }} is down"
+          description: "No healthy instance of {{ $labels.service }} has been reachable by Prometheus for more than 30 seconds."
+          runbook: "Check `docker compose ps {{ $labels.service }}` and `docker compose logs {{ $labels.service }}`, then start it with `docker compose up -d {{ $labels.service }}`."
+
+      # Висока затримка: p99 понад 500 мс
+      - alert: HighLatencyP99
+        expr: |
+          histogram_quantile(0.99, sum by (le, service) (rate(http_request_duration_seconds_bucket[1m]))) > 0.5
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High p99 latency on {{ $labels.service }}"
+          description: "p99 latency of {{ $labels.service }} is {{ $value | humanizeDuration }} (threshold 500ms) for more than 1 minute."
+          runbook: "Open the Grafana latency panel and slow traces in Jaeger; check CHAOS_DELAY_MS, database load and the downstream billing quote call."
+
+      # Лаг outbox: найстаріша неопублікована подія старша за 10 с
+      - alert: OutboxLagHigh
+        expr: max by (service) (outbox_lag_seconds) > 10
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Outbox lag on {{ $labels.service }}"
+          description: "The oldest unpublished event in the {{ $labels.service }} outbox is {{ $value | humanize }}s old (threshold 10s)."
+          runbook: "Check that RabbitMQ is running (`docker compose ps rabbitmq`) and look for 'outbox relay paused' in the service logs."
