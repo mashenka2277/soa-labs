@@ -1,0 +1,19 @@
+# Маршрутизація алертів: групування й webhook n8n
+route:
+  receiver: n8n
+  group_by: [alertname, service]
+  group_wait: 10s
+  group_interval: 30s
+  repeat_interval: 4h
+
+receivers:
+  - name: n8n
+    webhook_configs:
+      - url: http://n8n:5678/webhook/alerts
+        send_resolved: true
+
+# Придушення попереджень сервісу, що вже недоступний
+inhibit_rules:
+  - source_matchers: [severity="critical"]
+    target_matchers: [severity="warning"]
+    equal: [service]

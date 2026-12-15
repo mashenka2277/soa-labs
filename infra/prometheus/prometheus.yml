@@ -1,0 +1,40 @@
+# Збір метрик і обчислення алертів
+global:
+  scrape_interval: 5s
+  evaluation_interval: 10s
+
+# Правила алертів
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+# Відправка алертів
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  # Мікросервіси: кожна репліка окремо (Docker DNS повертає IP усіх реплік)
+  - job_name: services
+    dns_sd_configs:
+      - names: [shipment, billing, notification]
+        type: A
+        port: 8000
+        refresh_interval: 5s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: service
+
+  # RabbitMQ: стан брокера і глибина черг (плагін rabbitmq_prometheus)
+  - job_name: rabbitmq
+    metrics_path: /metrics/detailed
+    params:
+      family: [queue_coarse_metrics]
+    static_configs:
+      - targets: ["rabbitmq:15692"]
+        labels: { service: rabbitmq }
+
+  # Сам Prometheus
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
