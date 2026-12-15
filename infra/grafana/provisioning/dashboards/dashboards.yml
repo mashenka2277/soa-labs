@@ -1,0 +1,9 @@
+# Дашборди з JSON-файлів репозиторію
+apiVersion: 1
+providers:
+  - name: shipping
+    folder: Shipping Tracker
+    type: file
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards
