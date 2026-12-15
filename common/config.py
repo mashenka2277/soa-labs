@@ -13,3 +13,7 @@ GATEWAY_URL = os.getenv("GATEWAY_URL", "http://gateway")  # єдина точк�
 
 # CORS: дозволені origin через кому
 CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "https://cad.kpi.ua").split(",") if o.strip()]
+
+# Спостережуваність
+OTEL_ENDPOINT = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")  # колектор трас (Jaeger)
+CHAOS_DELAY_MS = int(os.getenv("CHAOS_DELAY_MS", "0") or 0)  # штучна затримка API для демо алертів, мс
