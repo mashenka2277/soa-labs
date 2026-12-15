@@ -1,0 +1,313 @@
+{
+  "id": "IncidentAlerts01",
+  "name": "Alertmanager → GitHub incident tickets",
+  "active": false,
+  "nodes": [
+    {
+      "id": "a1f0c6e2-0001-4b7a-9e2d-000000000001",
+      "name": "Alertmanager webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "5b3f2a9e-7c41-4d8e-a6b0-alerts000001",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "alerts",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "a1f0c6e2-0002-4b7a-9e2d-000000000002",
+      "name": "Build tickets",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Тікет на кожен алерт з повідомлення Alertmanager\nconst payload = $input.first().json.body;\n\nreturn payload.alerts.map((alert) => {\n  const labels = alert.labels || {};\n  const notes = alert.annotations || {};\n  const severity = labels.severity || 'warning';\n  const priority = severity === 'critical' ? 'P1' : 'P2';  // пріоритет за severity\n  const id = `INC-${alert.fingerprint}`;\n  const service = labels.service || 'unknown';\n\n  // Тіло issue: дані тікета\n  const body = [\n    `**Incident:** ${id}`,\n    `**Priority:** ${priority} (${severity})`,\n    `**Alert:** ${labels.alertname}`,\n    `**Service:** ${service}`,\n    `**Started at:** ${alert.startsAt}`,\n    '',\n    `**Summary:** ${notes.summary || '-'}`,\n    '',\n    `**Description:** ${notes.description || '-'}`,\n    '',\n    `**Runbook:** ${notes.runbook || '-'}`,\n    '',\n    `_Created automatically by n8n from an Alertmanager notification._`,\n  ].join('\\n');\n\n  return {\n    json: {\n      incident_id: id,\n      status: alert.status,\n      priority,\n      severity,\n      alertname: labels.alertname,\n      service,\n      started_at: alert.startsAt,\n      ended_at: alert.endsAt,\n      title: `[${priority}] ${labels.alertname}: ${service} (${id})`,\n      body,\n    },\n  };\n});\n"
+      }
+    },
+    {
+      "id": "a1f0c6e2-0003-4b7a-9e2d-000000000003",
+      "name": "Find open incidents",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "githubApi": {
+          "id": "GhIncidentsCred1",
+          "name": "GitHub incidents"
+        }
+      },
+      "parameters": {
+        "url": "={{ $env.GITHUB_API_URL }}/repos/{{ $env.GITHUB_OWNER }}/{{ $env.GITHUB_REPO }}/issues",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "labels",
+              "value": "incident"
+            },
+            {
+              "name": "state",
+              "value": "open"
+            },
+            {
+              "name": "per_page",
+              "value": "100"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a1f0c6e2-0004-4b7a-9e2d-000000000004",
+      "name": "Match issues",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Відкриті issue-інциденти з GitHub\nconst issues = $input.all().map((item) => item.json).filter((issue) => issue.number);\n\n// Дія для кожного тікета: нова issue для firing, закриття для resolved, інакше пропуск\nconst actions = [];\nfor (const ticket of $('Build tickets').all()) {\n  const issue = issues.find((i) => i.title.includes(ticket.json.incident_id));\n  if (ticket.json.status === 'firing' && !issue) {\n    actions.push({ json: { ...ticket.json } });\n  } else if (ticket.json.status === 'resolved' && issue) {\n    actions.push({ json: { ...ticket.json, issue_number: issue.number } });\n  }\n}\nreturn actions;\n"
+      }
+    },
+    {
+      "id": "a1f0c6e2-0005-4b7a-9e2d-000000000005",
+      "name": "Firing?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c0d1e2f3-0000-4000-8000-000000000001",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "firing",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a1f0c6e2-0006-4b7a-9e2d-000000000006",
+      "name": "Create issue",
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1.1,
+      "position": [
+        1120,
+        -100
+      ],
+      "credentials": {
+        "githubApi": {
+          "id": "GhIncidentsCred1",
+          "name": "GitHub incidents"
+        }
+      },
+      "parameters": {
+        "owner": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $env.GITHUB_OWNER }}"
+        },
+        "repository": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $env.GITHUB_REPO }}"
+        },
+        "title": "={{ $json.title }}",
+        "body": "={{ $json.body }}",
+        "labels": [
+          {
+            "label": "incident"
+          }
+        ],
+        "assignees": []
+      }
+    },
+    {
+      "id": "a1f0c6e2-0007-4b7a-9e2d-000000000007",
+      "name": "Comment resolved",
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1.1,
+      "position": [
+        1120,
+        100
+      ],
+      "credentials": {
+        "githubApi": {
+          "id": "GhIncidentsCred1",
+          "name": "GitHub incidents"
+        }
+      },
+      "parameters": {
+        "operation": "createComment",
+        "owner": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $env.GITHUB_OWNER }}"
+        },
+        "repository": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $env.GITHUB_REPO }}"
+        },
+        "issueNumber": "={{ $json.issue_number }}",
+        "body": "=Resolved at {{ $json.ended_at }}. The alert {{ $json.alertname }} for {{ $json.service }} is no longer firing."
+      }
+    },
+    {
+      "id": "a1f0c6e2-0008-4b7a-9e2d-000000000008",
+      "name": "Close issue",
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1.1,
+      "position": [
+        1340,
+        100
+      ],
+      "credentials": {
+        "githubApi": {
+          "id": "GhIncidentsCred1",
+          "name": "GitHub incidents"
+        }
+      },
+      "parameters": {
+        "operation": "edit",
+        "owner": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $env.GITHUB_OWNER }}"
+        },
+        "repository": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $env.GITHUB_REPO }}"
+        },
+        "issueNumber": "={{ $('Firing?').item.json.issue_number }}",
+        "editFields": {
+          "state": "closed"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Alertmanager webhook": {
+      "main": [
+        [
+          {
+            "node": "Build tickets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build tickets": {
+      "main": [
+        [
+          {
+            "node": "Find open incidents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find open incidents": {
+      "main": [
+        [
+          {
+            "node": "Match issues",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match issues": {
+      "main": [
+        [
+          {
+            "node": "Firing?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Firing?": {
+      "main": [
+        [
+          {
+            "node": "Create issue",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Comment resolved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Comment resolved": {
+      "main": [
+        [
+          {
+            "node": "Close issue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": []
+}
