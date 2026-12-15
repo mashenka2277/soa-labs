@@ -7,8 +7,10 @@ from typing import Awaitable, Callable
 
 import aio_pika
 import asyncpg
+from opentelemetry.trace import SpanKind, Status, StatusCode
 
 from . import config, db
+from .observability import extract, inject, tracer
 
 EXCHANGE = "shipping.events"      # спільний topic exchange для всіх доменних подій
 DLX = "shipping.dlx"              # exchange для повідомлень, що не вдалося обробити
@@ -56,10 +58,11 @@ class Broker:
 
     @property
     def is_connected(self) -> bool:
-        """Стан з'єднання для health check."""
-        return bool(self.connection) and not self.connection.is_closed
+        """Стан з'єднання для health check і метрик."""
+        return bool(self.connection) and not self.connection.is_closed and self.connection.connected.is_set()
 
-    async def publish(self, message_id: str, event_type: str, data: dict, occurred_at: datetime) -> None:
+    async def publish(self, message_id: str, event_type: str, data: dict, occurred_at: datetime,
+                      headers: dict | None = None) -> None:
         """Публікація події; routing key = тип події, напр. shipment.registered."""
         # Конверт події
         event = {
@@ -69,16 +72,17 @@ class Broker:
             "occurred_at": occurred_at.isoformat(),
             "data": data,
         }
-        # Persistent-повідомлення: збереження на диску при перезапуску брокера
+        # Persistent-повідомлення: збереження на диску при перезапуску брокера; traceparent у заголовках
         message = aio_pika.Message(
             body=json.dumps(event, default=str).encode(),
             content_type="application/json",
             message_id=message_id,
             type=event_type,
+            headers=headers or {},
             delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
         )
         await self.exchange.publish(message, routing_key=event_type)
-        log.info("published %s %s", event_type, data)
+        log.info("published %s %s", event_type, data, extra=_fields(event))
 
     async def subscribe(self, queue_name: str, routing_keys: list[str], handler: Handler) -> None:
         """Власна черга сервісу, прив'язана до потрібних типів подій."""
@@ -107,24 +111,33 @@ class Broker:
 
     async def _consume(self, queue: aio_pika.abc.AbstractQueue, queue_name: str, handler: Handler) -> None:
         """Запуск консьюмера черги."""
-        # Обробник повідомлень: ідемпотентна обробка, повтори, DLQ
+        # Обробник повідомлень: спан обробки, ідемпотентна обробка, повтори, DLQ
         async def on_message(message: aio_pika.abc.AbstractIncomingMessage) -> None:
             attempt = self._attempt(message, queue_name)
-            try:
-                event = json.loads(message.body)
-                log.info("received %s %s (attempt %d)", event["type"], event["data"], attempt)
-                await self._handle_once(event, handler)
-                await message.ack()
-            except Exception as exc:
-                if attempt < MAX_ATTEMPTS:
-                    log.warning("processing failed (attempt %d/%d): %r, retrying", attempt, MAX_ATTEMPTS, exc)
-                    await asyncio.sleep(RETRY_DELAY)
-                    await self._requeue(message, queue_name, attempt + 1)
+            with tracer.start_as_current_span(
+                    f"process {message.type or 'message'}", context=extract(message.headers), kind=SpanKind.CONSUMER,
+                    attributes={"messaging.system": "rabbitmq", "messaging.destination.name": queue_name,
+                                "messaging.message.id": message.message_id or "", "retry.attempt": attempt}) as span:
+                fields = {"message_id": message.message_id, "event_type": message.type, "queue": queue_name}
+                try:
+                    event = json.loads(message.body)
+                    fields = _fields(event) | {"queue": queue_name}
+                    log.info("received %s %s (attempt %d)", event["type"], event["data"], attempt, extra=fields)
+                    await self._handle_once(event, handler)
                     await message.ack()
-                else:
-                    log.error("processing failed (attempt %d/%d): %r, moved to %s.dlq",
-                              attempt, MAX_ATTEMPTS, exc, queue_name)
-                    await message.reject(requeue=False)  # dead-lettering у DLQ
+                except Exception as exc:
+                    span.record_exception(exc)
+                    span.set_status(Status(StatusCode.ERROR, repr(exc)))
+                    if attempt < MAX_ATTEMPTS:
+                        log.warning("processing failed (attempt %d/%d): %r, retrying",
+                                    attempt, MAX_ATTEMPTS, exc, extra=fields)
+                        await asyncio.sleep(RETRY_DELAY)
+                        await self._requeue(message, queue_name, attempt + 1)
+                        await message.ack()
+                    else:
+                        log.error("processing failed (attempt %d/%d): %r, moved to %s.dlq",
+                                  attempt, MAX_ATTEMPTS, exc, queue_name, extra=fields)
+                        await message.reject(requeue=False)  # dead-lettering у DLQ
 
         await queue.consume(on_message)
 
@@ -146,7 +159,7 @@ class Broker:
                     "INSERT INTO processed_events (message_id) VALUES ($1) "
                     "ON CONFLICT DO NOTHING RETURNING true", event["message_id"])
                 if not is_new:
-                    log.info("duplicate %s skipped", event["message_id"])
+                    log.info("duplicate %s skipped", event["message_id"], extra=_fields(event))
                     return
                 await handler(conn, event)
 
@@ -157,10 +170,16 @@ class Broker:
             content_type=message.content_type,
             message_id=message.message_id,
             type=message.type,
-            headers={"x-attempt": attempt, "x-queue": queue_name},
+            headers={"x-attempt": attempt, "x-queue": queue_name, **inject()},  # повтор у тому самому трасі
             delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
         )
         await self.channel.default_exchange.publish(retry, routing_key=queue_name)
+
+
+def _fields(event: dict) -> dict:
+    """Бізнес-поля події для JSON-логу."""
+    data = event.get("data") or {}
+    return {"event_type": event.get("type"), "message_id": event.get("message_id"), "ttn": data.get("ttn")}
 
 
 broker = Broker()  # один клієнт брокера на процес
